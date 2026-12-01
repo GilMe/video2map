@@ -1,0 +1,257 @@
+<title>Video2Map Walkthrough</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500&display=swap">
+<style>
+  /* Layout: full-bleed first-person view; a floor-plan card and a room label float over it. */
+  :root {
+    --sky: #dfe6ea;
+    --panel: rgba(250, 251, 249, 0.88);
+    --ink: #1c2422;
+    --muted: #5a6763;
+    --line: #2a3532;
+    --accent: #0d7c66;
+    --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+    --font-body: "Inter", "Segoe UI", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --sky: #10171a; --panel: rgba(22, 30, 30, 0.86); --ink: #e8efec;
+      --muted: #9aaaa5; --line: #cfdad6; --accent: #49c9ac; color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --sky: #10171a; --panel: rgba(22, 30, 30, 0.86); --ink: #e8efec;
+    --muted: #9aaaa5; --line: #cfdad6; --accent: #49c9ac; color-scheme: dark;
+  }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--sky); color: var(--ink); font-family: var(--font-body);
+    overflow: hidden; position: relative; touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  #view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; outline-offset: -3px; }
+  #view:active { cursor: grabbing; }
+  #view:focus-visible { outline: 2px solid var(--accent); }
+  .panel { position: absolute; background: var(--panel); border-radius: 10px; backdrop-filter: blur(6px); pointer-events: none; }
+  #label {
+    top: calc(12px + env(safe-area-inset-top, 0px)); left: max(16px, env(safe-area-inset-left, 0px));
+    padding: 10px 14px; max-width: calc(100% - 200px);
+  }
+  #room { font-family: var(--font-display); font-weight: 600; font-size: 1.25rem; line-height: 1.2; }
+  #source { color: var(--muted); font-size: 0.78rem; margin-top: 2px; }
+  #plan {
+    top: calc(12px + env(safe-area-inset-top, 0px)); right: max(16px, env(safe-area-inset-right, 0px));
+    padding: 8px; line-height: 0;
+  }
+  #map { width: 150px; height: 150px; }
+  #help {
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%);
+    padding: 7px 14px; font-size: 0.8rem; color: var(--muted); white-space: nowrap; max-width: calc(100% - 32px);
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  #stick {
+    position: absolute; width: 96px; height: 96px; margin: -48px 0 0 -48px; border-radius: 50%;
+    border: 2px solid var(--accent); background: var(--panel); pointer-events: none;
+  }
+  #error { inset: 0; margin: auto; width: fit-content; height: fit-content; max-width: calc(100% - 32px); padding: 16px 20px; }
+  @media (max-width: 480px) { #map { width: 110px; height: 110px; } #label { max-width: calc(100% - 160px); } }
+</style>
+
+<canvas id="view" tabindex="0" aria-label="First-person view of the map"></canvas>
+<div class="panel" id="label"><div id="room">Loading…</div><div id="source"></div></div>
+<div class="panel" id="plan"><canvas id="map" width="300" height="300" aria-label="Floor plan"></canvas></div>
+<div class="panel" id="help"></div>
+<div id="stick" hidden></div>
+<div class="panel" id="error" hidden></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var EYE = 1.6, RADIUS = 0.25, SPEED = 2.6, WALL_T = 0.1, DOOR_H = 2.05;
+  var touch = matchMedia('(pointer: coarse)').matches;
+  $('help').textContent = touch
+    ? 'Left thumb: walk \u00b7 Right thumb: look'
+    : 'W A S D or arrows: walk \u00b7 Drag: look';
+
+  fetch('layout.json').then(function (r) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }).then(start).catch(function (e) {
+    $('error').hidden = false;
+    $('error').textContent = 'Could not load layout.json (' + e.message + '). Serve this folder over HTTP, for example: python3 -m http.server';
+    $('room').textContent = 'No map';
+  });
+
+  // Rooms are rectangles; walls are derived from their edges, merged where rooms share one, and cut at doors.
+  function buildWalls(L) {
+    var groups = {};
+    function edge(axis, coord, a, b) {
+      var k = axis + coord.toFixed(2);
+      (groups[k] = groups[k] || { axis: axis, coord: coord, spans: [] }).spans.push([a, b]);
+    }
+    L.rooms.forEach(function (r) {
+      edge('x', r.z, r.x, r.x + r.w); edge('x', r.z + r.d, r.x, r.x + r.w);
+      edge('z', r.x, r.z, r.z + r.d); edge('z', r.x + r.w, r.z, r.z + r.d);
+    });
+    var solid = [], lintels = [];
+    Object.keys(groups).forEach(function (k) {
+      var g = groups[k];
+      g.spans.sort(function (p, q) { return p[0] - q[0]; });
+      var merged = [];
+      g.spans.forEach(function (s) {
+        var last = merged[merged.length - 1];
+        if (last && s[0] <= last[1] + 1e-6) last[1] = Math.max(last[1], s[1]); else merged.push([s[0], s[1]]);
+      });
+      var doors = (L.doors || []).filter(function (d) {
+        return d.axis === g.axis && Math.abs((g.axis === 'x' ? d.z : d.x) - g.coord) < 0.06;
+      }).map(function (d) { var c = g.axis === 'x' ? d.x : d.z; return [c - d.w / 2, c + d.w / 2]; })
+        .sort(function (p, q) { return p[0] - q[0]; });
+      merged.forEach(function (m) {
+        var cur = m[0] - WALL_T / 2, end = m[1] + WALL_T / 2;
+        doors.forEach(function (d) {
+          if (d[1] <= m[0] || d[0] >= m[1]) return;
+          if (d[0] > cur) solid.push({ axis: g.axis, coord: g.coord, a: cur, b: d[0] });
+          lintels.push({ axis: g.axis, coord: g.coord, a: d[0], b: d[1] });
+          cur = d[1];
+        });
+        if (end > cur) solid.push({ axis: g.axis, coord: g.coord, a: cur, b: end });
+      });
+    });
+    return { solid: solid, lintels: lintels };
+  }
+
+  function start(L) {
+    var H = L.wallHeight || 2.5;
+    var canvas = $('view');
+    var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    var scene = new THREE.Scene();
+    var camera = new THREE.PerspectiveCamera(72, 1, 0.05, 100);
+    camera.rotation.order = 'YXZ';
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xcfc8ba, 0.95));
+    var sun = new THREE.DirectionalLight(0xfff2dd, 0.45); sun.position.set(3, 6, 2); scene.add(sun);
+
+    function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+    function applyTheme() { scene.background = new THREE.Color(css('--sky')); }
+    applyTheme();
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+    new MutationObserver(applyTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+    var blockers = [];
+    function box(x0, y0, z0, w, h, d, color, blocks, flat) {
+      var Mat = flat ? THREE.MeshBasicMaterial : THREE.MeshLambertMaterial;
+      var m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new Mat({ color: color }));
+      m.position.set(x0 + w / 2, y0 + h / 2, z0 + d / 2); scene.add(m);
+      if (blocks) blockers.push({ x0: x0, x1: x0 + w, z0: z0, z1: z0 + d });
+    }
+
+    L.rooms.forEach(function (r) {
+      box(r.x, -0.05, r.z, r.w, 0.05, r.d, r.floor || '#999999', false);
+      box(r.x, H, r.z, r.w, 0.05, r.d, '#f6f4ef', false, true);
+    });
+    var walls = buildWalls(L), wc = L.wallColor || '#e9e4da';
+    function wallBox(s, y0, h, blocks) {
+      if (s.axis === 'x') box(s.a, y0, s.coord - WALL_T / 2, s.b - s.a, h, WALL_T, wc, blocks);
+      else box(s.coord - WALL_T / 2, y0, s.a, WALL_T, h, s.b - s.a, wc, blocks);
+    }
+    walls.solid.forEach(function (s) { wallBox(s, 0, H, true); });
+    walls.lintels.forEach(function (s) { if (H > DOOR_H) wallBox(s, DOOR_H, H - DOOR_H, false); });
+    (L.furniture || []).forEach(function (f) {
+      var y = f.y || 0;
+      box(f.x, y, f.z, f.w, f.h, f.d, f.color || '#888888', y < EYE);
+    });
+
+    var pos = { x: L.spawn ? L.spawn.x : L.rooms[0].x + 1, z: L.spawn ? L.spawn.z : L.rooms[0].z + 1 };
+    var yaw = ((L.spawn && L.spawn.yawDeg) || 0) * Math.PI / 180, pitch = 0;
+    $('source').textContent = L.name || '';
+
+    function blocked(x, z) {
+      for (var i = 0; i < blockers.length; i++) {
+        var b = blockers[i];
+        if (x > b.x0 - RADIUS && x < b.x1 + RADIUS && z > b.z0 - RADIUS && z < b.z1 + RADIUS) return true;
+      }
+      return false;
+    }
+
+    // Input: keys, drag to look, and a left-thumb stick on touch screens.
+    var keys = {}, look = null, stick = null, stickVec = { x: 0, y: 0 };
+    addEventListener('keydown', function (e) { keys[e.code] = true; if (e.code.indexOf('Arrow') === 0) e.preventDefault(); });
+    addEventListener('keyup', function (e) { keys[e.code] = false; });
+    addEventListener('blur', function () { keys = {}; });
+    canvas.addEventListener('pointerdown', function (e) {
+      canvas.focus(); canvas.setPointerCapture(e.pointerId);
+      if (e.pointerType === 'touch' && e.clientX < innerWidth / 2 && !stick) {
+        stick = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        var el = $('stick'); el.style.left = e.clientX + 'px'; el.style.top = e.clientY + 'px'; el.hidden = false;
+      } else if (!look) look = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    });
+    canvas.addEventListener('pointermove', function (e) {
+      if (look && e.pointerId === look.id) {
+        yaw -= (e.clientX - look.x) * 0.005; pitch -= (e.clientY - look.y) * 0.005;
+        pitch = Math.max(-1.2, Math.min(1.2, pitch)); look.x = e.clientX; look.y = e.clientY;
+      } else if (stick && e.pointerId === stick.id) {
+        var dx = (e.clientX - stick.x) / 48, dy = (e.clientY - stick.y) / 48, n = Math.hypot(dx, dy);
+        if (n > 1) { dx /= n; dy /= n; }
+        stickVec.x = dx; stickVec.y = dy;
+      }
+    });
+    function release(e) {
+      if (look && e.pointerId === look.id) look = null;
+      if (stick && e.pointerId === stick.id) { stick = null; stickVec.x = stickVec.y = 0; $('stick').hidden = true; }
+    }
+    canvas.addEventListener('pointerup', release); canvas.addEventListener('pointercancel', release);
+
+    // Floor plan
+    var map = $('map'), ctx = map.getContext('2d');
+    var minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+    L.rooms.forEach(function (r) {
+      minX = Math.min(minX, r.x); minZ = Math.min(minZ, r.z); maxX = Math.max(maxX, r.x + r.w); maxZ = Math.max(maxZ, r.z + r.d);
+    });
+    var sc = (map.width - 24) / Math.max(maxX - minX, maxZ - minZ);
+    var ox = (map.width - (maxX - minX) * sc) / 2 - minX * sc, oz = (map.height - (maxZ - minZ) * sc) / 2 - minZ * sc;
+    function drawMap() {
+      ctx.clearRect(0, 0, map.width, map.height);
+      L.rooms.forEach(function (r) { ctx.fillStyle = r.floor || '#999'; ctx.fillRect(ox + r.x * sc, oz + r.z * sc, r.w * sc, r.d * sc); });
+      ctx.globalAlpha = 0.45; ctx.fillStyle = css('--line');
+      (L.furniture || []).forEach(function (f) { if (!f.y) ctx.fillRect(ox + f.x * sc, oz + f.z * sc, f.w * sc, f.d * sc); });
+      ctx.globalAlpha = 1; ctx.strokeStyle = css('--line'); ctx.lineWidth = 4; ctx.lineCap = 'square'; ctx.beginPath();
+      walls.solid.forEach(function (s) {
+        if (s.axis === 'x') { ctx.moveTo(ox + s.a * sc, oz + s.coord * sc); ctx.lineTo(ox + s.b * sc, oz + s.coord * sc); }
+        else { ctx.moveTo(ox + s.coord * sc, oz + s.a * sc); ctx.lineTo(ox + s.coord * sc, oz + s.b * sc); }
+      });
+      ctx.stroke();
+      var px = ox + pos.x * sc, pz = oz + pos.z * sc, fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+      ctx.fillStyle = css('--accent'); ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.beginPath();
+      ctx.moveTo(px + fx * 16, pz + fz * 16);
+      ctx.lineTo(px - fx * 8 - fz * 9, pz - fz * 8 + fx * 9);
+      ctx.lineTo(px - fx * 8 + fz * 9, pz - fz * 8 - fx * 9);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+
+    function resize() {
+      var w = canvas.clientWidth, h = canvas.clientHeight;
+      renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+    }
+    addEventListener('resize', resize); resize();
+
+    var lastRoom = null, prev = performance.now();
+    function frame(now) {
+      var dt = Math.min(0.05, (now - prev) / 1000); prev = now;
+      var f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - stickVec.y;
+      var s = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + stickVec.x;
+      var n = Math.hypot(f, s); if (n > 1) { f /= n; s /= n; }
+      var dx = (-Math.sin(yaw) * f + Math.cos(yaw) * s) * SPEED * dt;
+      var dz = (-Math.cos(yaw) * f - Math.sin(yaw) * s) * SPEED * dt;
+      if (!blocked(pos.x + dx, pos.z)) pos.x += dx;
+      if (!blocked(pos.x, pos.z + dz)) pos.z += dz;
+      camera.position.set(pos.x, EYE, pos.z); camera.rotation.set(pitch, yaw, 0);
+      var here = L.rooms.filter(function (r) { return pos.x >= r.x && pos.x <= r.x + r.w && pos.z >= r.z && pos.z <= r.z + r.d; })[0];
+      var name = here ? here.name : 'Outside';
+      if (name !== lastRoom) { $('room').textContent = name; lastRoom = name; }
+      renderer.render(scene, camera); drawMap();
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+})();
+</script>
