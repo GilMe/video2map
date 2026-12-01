@@ -73,7 +73,8 @@ function blocked(x, z) {
 }
 
 const pos = { x: +(params.get("x") ?? S.spawn.x), y: EYE, z: +(params.get("z") ?? S.spawn.z) };
-let yaw = (+(params.get("yaw") ?? 0)) * Math.PI / 180, pitch = 0;
+let yaw = (+(params.get("yaw") ?? S.spawn.yaw ?? 0)) * Math.PI / 180, pitch = 0;
+if (S.title) { $("title").textContent = S.title; document.title = S.title; }
 let keys = {}, look = null, stick = null; const stickVec = { x: 0, y: 0 };
 addEventListener("keydown", (e) => { keys[e.code] = true; if (e.code.startsWith("Arrow")) e.preventDefault(); });
 addEventListener("keyup", (e) => { keys[e.code] = false; });
