@@ -129,40 +129,124 @@
     var canvas = $('view');
     var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     var scene = new THREE.Scene();
     var camera = new THREE.PerspectiveCamera(72, 1, 0.05, 100);
     camera.rotation.order = 'YXZ';
-    scene.add(new THREE.HemisphereLight(0xffffff, 0xcfc8ba, 0.95));
-    var sun = new THREE.DirectionalLight(0xfff2dd, 0.45); sun.position.set(3, 6, 2); scene.add(sun);
 
     function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-    function applyTheme() { scene.background = new THREE.Color(css('--sky')); }
+    function col(hex) { return new THREE.Color(hex).convertSRGBToLinear(); }
+    function applyTheme() { scene.background = col(css('--sky')); }
     applyTheme();
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
     new MutationObserver(applyTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
-    var blockers = [];
-    function box(x0, y0, z0, w, h, d, color, blocks, flat, name) {
-      var Mat = flat ? THREE.MeshBasicMaterial : THREE.MeshLambertMaterial;
-      var m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new Mat({ color: color }));
-      m.position.set(x0 + w / 2, y0 + h / 2, z0 + d / 2); m.userData.name = name || ''; scene.add(m);
-      if (blocks) blockers.push({ x0: x0, x1: x0 + w, z0: z0, z1: z0 + d });
+    var minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+    L.rooms.forEach(function (r) {
+      minX = Math.min(minX, r.x); minZ = Math.min(minZ, r.z); maxX = Math.max(maxX, r.x + r.w); maxZ = Math.max(maxZ, r.z + r.d);
+    });
+    var cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2, span = Math.max(maxX - minX, maxZ - minZ);
+
+    // Lighting: soft fill, a pool of light under each ceiling fixture, and one overhead light that casts shadows.
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xb9ad98, 0.5));
+    scene.add(new THREE.AmbientLight(0xffffff, 0.14));
+    var sun = new THREE.DirectionalLight(0xfff6e8, 0.4);
+    sun.position.set(cx + 1.5, 14, cz + 1); sun.target.position.set(cx, 0, cz); scene.add(sun); scene.add(sun.target);
+    sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0008; sun.shadow.radius = 4;
+    var sc0 = sun.shadow.camera; sc0.left = sc0.bottom = -span * 0.75; sc0.right = sc0.top = span * 0.75; sc0.near = 1; sc0.far = 30;
+
+    var loader = new THREE.TextureLoader();
+    function box(x0, y0, z0, w, h, d, color, o) {
+      o = o || {};
+      var mat = o.flat ? new THREE.MeshBasicMaterial({ color: col(color) })
+        : new THREE.MeshStandardMaterial({ color: col(color), roughness: o.rough == null ? 0.85 : o.rough, metalness: 0 });
+      var m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x0 + w / 2, y0 + h / 2, z0 + d / 2); m.userData.name = o.name || '';
+      m.castShadow = !o.flat && o.cast !== false; m.receiveShadow = !o.flat;
+      if (o.image) loader.load(o.image, function (tex) {
+        // A photo goes on the two largest upright faces and is drawn unlit, since it already carries the room's light.
+        tex.encoding = THREE.sRGBEncoding; tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        var photo = new THREE.MeshBasicMaterial({ map: tex }), faces = w <= d ? [0, 1] : [4, 5], mats = [mat, mat, mat, mat, mat, mat];
+        faces.forEach(function (i) { mats[i] = photo; }); m.material = mats;
+      });
+      scene.add(m); return m;
     }
 
-    L.rooms.forEach(function (r) {
-      box(r.x, -0.05, r.z, r.w, 0.05, r.d, r.floor || '#999999', false);
-      box(r.x, H, r.z, r.w, 0.05, r.d, '#f6f4ef', false, true);
-    });
-    var walls = buildWalls(L), wc = L.wallColor || '#e9e4da';
-    function wallBox(s, y0, h, blocks) {
-      if (s.axis === 'x') box(s.a, y0, s.coord - WALL_T / 2, s.b - s.a, h, WALL_T, wc, blocks);
-      else box(s.coord - WALL_T / 2, y0, s.a, WALL_T, h, s.b - s.a, wc, blocks);
+    function plankTexture(base) {
+      var c = document.createElement('canvas'); c.width = c.height = 512; var g = c.getContext('2d');
+      var b = new THREE.Color(base), hsl = {}; b.getHSL(hsl);
+      var rows = 12, rh = 512 / rows, seed = 7;
+      function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+      for (var r = 0; r < rows; r++) {
+        var off = rnd() * 256;
+        for (var x = -256; x < 512; x += 256) {
+          var k = new THREE.Color().setHSL(hsl.h + (rnd() - 0.5) * 0.015, hsl.s * (0.8 + rnd() * 0.4), hsl.l * (0.9 + rnd() * 0.16));
+          g.fillStyle = '#' + k.getHexString(); g.fillRect(x + off, r * rh, 256, rh);
+          g.strokeStyle = 'rgba(70,45,20,0.10)'; g.lineWidth = 1;
+          for (var i = 0; i < 5; i++) { var gy = r * rh + 4 + rnd() * (rh - 8); g.beginPath(); g.moveTo(x + off, gy); g.lineTo(x + off + 256, gy + (rnd() - 0.5) * 4); g.stroke(); }
+          g.fillStyle = 'rgba(60,40,20,0.35)'; g.fillRect(x + off, r * rh, 1.5, rh);
+        }
+        g.fillStyle = 'rgba(60,40,20,0.30)'; g.fillRect(0, r * rh, 512, 1.5);
+      }
+      var t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.encoding = THREE.sRGBEncoding;
+      t.anisotropy = renderer.capabilities.getMaxAnisotropy(); return t;
     }
-    walls.solid.forEach(function (s) { wallBox(s, 0, H, true); });
-    walls.lintels.forEach(function (s) { if (H > DOOR_H) wallBox(s, DOOR_H, H - DOOR_H, false); });
+
+    var fixtures = 0;
+    L.rooms.forEach(function (r) {
+      var fm = new THREE.MeshStandardMaterial({ color: col(r.floor || '#999999'), roughness: 0.6 });
+      if (r.planks) { fm.color = new THREE.Color(0xffffff); fm.map = plankTexture(r.floor || '#d9c39c'); fm.map.repeat.set(r.w / 1.8, r.d / 1.8); }
+      var floor = new THREE.Mesh(new THREE.PlaneGeometry(r.w, r.d), fm);
+      floor.rotation.x = -Math.PI / 2; floor.position.set(r.x + r.w / 2, 0, r.z + r.d / 2); floor.receiveShadow = true; scene.add(floor);
+      box(r.x, H, r.z, r.w, 0.05, r.d, '#f7f6f1', { cast: false });
+    });
+
+    var blockers = [];
+    var walls = buildWalls(L), wc = L.wallColor || '#e9e4da';
+    function wallBox(s, y0, h, t, color) {
+      if (s.axis === 'x') return box(s.a, y0, s.coord - t / 2, s.b - s.a, h, t, color, { cast: false });
+      return box(s.coord - t / 2, y0, s.a, t, h, s.b - s.a, color, { cast: false });
+    }
+    walls.solid.forEach(function (s) {
+      wallBox(s, 0, H, WALL_T, wc); wallBox(s, 0, 0.08, WALL_T + 0.03, '#5b3d2a');
+      if (s.axis === 'x') blockers.push({ x0: s.a, x1: s.b, z0: s.coord - WALL_T / 2, z1: s.coord + WALL_T / 2 });
+      else blockers.push({ x0: s.coord - WALL_T / 2, x1: s.coord + WALL_T / 2, z0: s.a, z1: s.b });
+    });
+    walls.lintels.forEach(function (s) { if (H > DOOR_H) wallBox(s, DOOR_H, H - DOOR_H, WALL_T, wc); });
+
+    var METAL = '#9a9da1';
+    var shapes = {
+      desk: function (f, o) {
+        box(f.x, f.h - 0.04, f.z, f.w, 0.04, f.d, f.color, { name: f.name, rough: 0.55 });
+        var along = f.w >= f.d, len = along ? f.w : f.d, dep = along ? f.d : f.w;
+        [0.14, len - 0.2].forEach(function (e) {
+          if (along) { box(f.x + e, 0, f.z + dep / 2 - 0.03, 0.06, f.h - 0.04, 0.06, METAL, o); box(f.x + e, 0, f.z + 0.05, 0.06, 0.04, dep - 0.1, METAL, o); }
+          else { box(f.x + dep / 2 - 0.03, 0, f.z + e, 0.06, f.h - 0.04, 0.06, METAL, o); box(f.x + 0.05, 0, f.z + e, dep - 0.1, 0.04, 0.06, METAL, o); }
+        });
+      },
+      chair: function (f, o) {
+        var s = 0.44, t = 0.03, b = f.back || 's';
+        box(f.x, s, f.z, f.w, 0.06, f.d, f.color, o);
+        [[0, 0], [f.w - t, 0], [0, f.d - t], [f.w - t, f.d - t]].forEach(function (p) { box(f.x + p[0], 0, f.z + p[1], t, s, t, '#2a2b2e', o); });
+        var bx = b === 'e' ? f.x + f.w - 0.05 : f.x, bz = b === 's' ? f.z + f.d - 0.05 : f.z, ns = b === 'n' || b === 's';
+        box(bx, s + 0.14, bz, ns ? f.w : 0.05, f.h - s - 0.14, ns ? 0.05 : f.d, f.color, o);
+        box(ns ? f.x + f.w / 2 - 0.02 : bx + 0.01, s, ns ? bz + 0.01 : f.z + f.d / 2 - 0.02, ns ? 0.04 : 0.03, 0.16, ns ? 0.03 : 0.04, '#2a2b2e', o);
+      },
+      stool: function (f, o) {
+        var t = 0.03;
+        box(f.x, f.h - 0.05, f.z, f.w, 0.05, f.d, f.color, o);
+        [[0.02, 0.02], [f.w - t - 0.02, 0.02], [0.02, f.d - t - 0.02], [f.w - t - 0.02, f.d - t - 0.02]].forEach(function (p) { box(f.x + p[0], 0, f.z + p[1], t, f.h - 0.05, t, METAL, o); });
+        box(f.x + 0.02, 0.28, f.z + 0.02, f.w - 0.04, 0.02, t, METAL, o); box(f.x + 0.02, 0.28, f.z + f.d - t - 0.02, f.w - 0.04, 0.02, t, METAL, o);
+      }
+    };
     (L.furniture || []).forEach(function (f) {
-      var y = f.y || 0;
-      box(f.x, y, f.z, f.w, f.h, f.d, f.color || '#888888', y < EYE, !!f.glow, f.name);
+      var y = f.y || 0, o = { name: f.name, flat: !!f.glow, image: f.image, cast: !(f.w < 0.06 || f.d < 0.06) };
+      if (shapes[f.shape]) shapes[f.shape](f, { name: f.name }); else box(f.x, y, f.z, f.w, f.h, f.d, f.color || '#888888', o);
+      if (y < EYE) blockers.push({ x0: f.x, x1: f.x + f.w, z0: f.z, z1: f.z + f.d });
+      if (f.glow && y > 1.8 && fixtures++ < 6) {
+        var p = new THREE.PointLight(0xfff4e0, 0.26, 9, 1.6); p.position.set(f.x + f.w / 2, y - 0.15, f.z + f.d / 2); scene.add(p);
+      }
     });
 
     var pos = { x: L.spawn ? L.spawn.x : L.rooms[0].x + 1, z: L.spawn ? L.spawn.z : L.rooms[0].z + 1 };
@@ -207,10 +291,6 @@
 
     // Floor plan
     var map = $('map'), ctx = map.getContext('2d');
-    var minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
-    L.rooms.forEach(function (r) {
-      minX = Math.min(minX, r.x); minZ = Math.min(minZ, r.z); maxX = Math.max(maxX, r.x + r.w); maxZ = Math.max(maxZ, r.z + r.d);
-    });
     var sc = (map.width - 24) / Math.max(maxX - minX, maxZ - minZ);
     var ox = (map.width - (maxX - minX) * sc) / 2 - minX * sc, oz = (map.height - (maxZ - minZ) * sc) / 2 - minZ * sc;
     function drawMap() {
