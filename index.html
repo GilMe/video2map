@@ -242,6 +242,7 @@
     };
     (L.furniture || []).forEach(function (f) {
       var y = f.y || 0, o = { name: f.name, flat: !!f.glow, image: f.image, cast: !(f.w < 0.06 || f.d < 0.06) };
+      if (f.hidden) { blockers.push({ x0: f.x, x1: f.x + f.w, z0: f.z, z1: f.z + f.d }); return; }
       if (shapes[f.shape]) shapes[f.shape](f, { name: f.name }); else box(f.x, y, f.z, f.w, f.h, f.d, f.color || '#888888', o);
       if (y < EYE) blockers.push({ x0: f.x, x1: f.x + f.w, z0: f.z, z1: f.z + f.d });
       if (f.glow && y > 1.8 && fixtures++ < 6) {
@@ -297,7 +298,7 @@
       ctx.clearRect(0, 0, map.width, map.height);
       L.rooms.forEach(function (r) { ctx.fillStyle = r.floor || '#999'; ctx.fillRect(ox + r.x * sc, oz + r.z * sc, r.w * sc, r.d * sc); });
       ctx.globalAlpha = 0.45; ctx.fillStyle = css('--line');
-      (L.furniture || []).forEach(function (f) { if (!f.y) ctx.fillRect(ox + f.x * sc, oz + f.z * sc, f.w * sc, f.d * sc); });
+      (L.furniture || []).forEach(function (f) { if (!f.y && !f.image) ctx.fillRect(ox + f.x * sc, oz + f.z * sc, f.w * sc, f.d * sc); });
       ctx.globalAlpha = 1; ctx.strokeStyle = css('--line'); ctx.lineWidth = 4; ctx.lineCap = 'square'; ctx.beginPath();
       walls.solid.forEach(function (s) {
         if (s.axis === 'x') { ctx.moveTo(ox + s.a * sc, oz + s.coord * sc); ctx.lineTo(ox + s.b * sc, oz + s.coord * sc); }
