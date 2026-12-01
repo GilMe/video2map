@@ -48,6 +48,8 @@
     padding: 7px 14px; font-size: 0.8rem; color: var(--muted); white-space: nowrap; max-width: calc(100% - 32px);
     overflow: hidden; text-overflow: ellipsis;
   }
+  #aim { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--accent); pointer-events: none; }
+  #seen { left: 50%; top: calc(50% + 16px); transform: translateX(-50%); padding: 4px 10px; font-size: 0.8rem; white-space: nowrap; }
   #stick {
     position: absolute; width: 96px; height: 96px; margin: -48px 0 0 -48px; border-radius: 50%;
     border: 2px solid var(--accent); background: var(--panel); pointer-events: none;
@@ -59,6 +61,8 @@
 <canvas id="view" tabindex="0" aria-label="First-person view of the map"></canvas>
 <div class="panel" id="label"><div id="room">Loading…</div><div id="source"></div></div>
 <div class="panel" id="plan"><canvas id="map" width="300" height="300" aria-label="Floor plan"></canvas></div>
+<div id="aim"></div>
+<div class="panel" id="seen" hidden></div>
 <div class="panel" id="help"></div>
 <div id="stick" hidden></div>
 <div class="panel" id="error" hidden></div>
@@ -138,10 +142,10 @@
     new MutationObserver(applyTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
     var blockers = [];
-    function box(x0, y0, z0, w, h, d, color, blocks, flat) {
+    function box(x0, y0, z0, w, h, d, color, blocks, flat, name) {
       var Mat = flat ? THREE.MeshBasicMaterial : THREE.MeshLambertMaterial;
       var m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new Mat({ color: color }));
-      m.position.set(x0 + w / 2, y0 + h / 2, z0 + d / 2); scene.add(m);
+      m.position.set(x0 + w / 2, y0 + h / 2, z0 + d / 2); m.userData.name = name || ''; scene.add(m);
       if (blocks) blockers.push({ x0: x0, x1: x0 + w, z0: z0, z1: z0 + d });
     }
 
@@ -158,7 +162,7 @@
     walls.lintels.forEach(function (s) { if (H > DOOR_H) wallBox(s, DOOR_H, H - DOOR_H, false); });
     (L.furniture || []).forEach(function (f) {
       var y = f.y || 0;
-      box(f.x, y, f.z, f.w, f.h, f.d, f.color || '#888888', y < EYE);
+      box(f.x, y, f.z, f.w, f.h, f.d, f.color || '#888888', y < EYE, !!f.glow, f.name);
     });
 
     var pos = { x: L.spawn ? L.spawn.x : L.rooms[0].x + 1, z: L.spawn ? L.spawn.z : L.rooms[0].z + 1 };
@@ -234,7 +238,8 @@
     }
     addEventListener('resize', resize); resize();
 
-    var lastRoom = null, prev = performance.now();
+    var lastRoom = null, prev = performance.now(), ray = new THREE.Raycaster(), centre = new THREE.Vector2(0, 0), tick = 0, lastSeen = null;
+    ray.far = 6;
     function frame(now) {
       var dt = Math.min(0.05, (now - prev) / 1000); prev = now;
       var f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - stickVec.y;
@@ -248,6 +253,11 @@
       var here = L.rooms.filter(function (r) { return pos.x >= r.x && pos.x <= r.x + r.w && pos.z >= r.z && pos.z <= r.z + r.d; })[0];
       var name = here ? here.name : 'Outside';
       if (name !== lastRoom) { $('room').textContent = name; lastRoom = name; }
+      if (tick++ % 6 === 0) {
+        ray.setFromCamera(centre, camera);
+        var hit = ray.intersectObjects(scene.children)[0], seen = hit ? hit.object.userData.name : '';
+        if (seen !== lastSeen) { $('seen').textContent = seen; $('seen').hidden = !seen; lastSeen = seen; }
+      }
       renderer.render(scene, camera); drawMap();
       requestAnimationFrame(frame);
     }
