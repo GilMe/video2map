@@ -52,7 +52,10 @@ camera.rotation.order = "YXZ";
 // "Solidity": 1 draws normal soft-edged splats, lower values draw them flatter and more opaque,
 // which hides the see-through look when you stand closer to a surface than the camera did.
 let solidity = +(params.get("solid") ?? S.solid ?? 1);
-const spark = new SparkRenderer({ renderer, falloff: solidity });
+// Level of detail: far-away splats are merged so only a budget of them is drawn each frame.
+const lod = String(params.get("lod") ?? S.lod ?? "0") !== "0";
+const budget = +(params.get("budget") ?? S.budget ?? 0);
+const spark = new SparkRenderer({ renderer, falloff: solidity, ...(lod && budget ? { lodSplatCount: budget } : {}) });
 scene.add(spark);
 const baseStatus = "Gaussian splat trained from one phone video";
 function showSolidity() { $("status").textContent = baseStatus + " \u00b7 softness " + solidity.toFixed(1) + " (keys 1 / 2)"; }
@@ -64,7 +67,7 @@ addEventListener("keydown", (e) => {
 });
 
 // The splat is in COLMAP coordinates; scene.json holds the transform into the room frame (metres, floor at y = 0).
-const splat = new SplatMesh({ url: params.get("ply") || S.ply });
+const splat = new SplatMesh({ url: params.get("ply") || S.ply, ...(lod ? { lod: true } : {}) });
 const r = S.rotation;
 splat.quaternion.setFromRotationMatrix(new THREE.Matrix4().set(
   r[0][0], r[0][1], r[0][2], 0, r[1][0], r[1][1], r[1][2], 0, r[2][0], r[2][1], r[2][2], 0, 0, 0, 0, 1));
