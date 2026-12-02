@@ -49,7 +49,19 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0e1214);
 const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 200);
 camera.rotation.order = "YXZ";
-scene.add(new SparkRenderer({ renderer }));
+// "Solidity": 1 draws normal soft-edged splats, lower values draw them flatter and more opaque,
+// which hides the see-through look when you stand closer to a surface than the camera did.
+let solidity = +(params.get("solid") ?? S.solid ?? 1);
+const spark = new SparkRenderer({ renderer, falloff: solidity });
+scene.add(spark);
+const baseStatus = "Gaussian splat trained from one phone video";
+function showSolidity() { $("status").textContent = baseStatus + " \u00b7 softness " + solidity.toFixed(1) + " (keys 1 / 2)"; }
+addEventListener("keydown", (e) => {
+  if (e.code !== "Digit1" && e.code !== "Digit2") return;
+  solidity = Math.max(0, Math.min(1, solidity + (e.code === "Digit2" ? 0.1 : -0.1)));
+  spark.falloff = solidity; if (spark.uniforms?.falloff) spark.uniforms.falloff.value = solidity;
+  showSolidity();
+});
 
 // The splat is in COLMAP coordinates; scene.json holds the transform into the room frame (metres, floor at y = 0).
 const splat = new SplatMesh({ url: params.get("ply") || S.ply });
@@ -68,7 +80,7 @@ if (S.shell) {
   box.position.set((w.x0 + w.x1) / 2, (S.ceiling + 0.2) / 2 - 0.05, (w.z0 + w.z1) / 2);
   scene.add(box);
 }
-splat.initialized.then(() => { $("status").textContent = "Gaussian splat trained from one phone video"; window.splatReady = true; })
+splat.initialized.then(() => { showSolidity(); window.splatReady = true; })
   .catch((e) => { $("status").textContent = "Could not load the splat: " + e.message; });
 
 const G = S.grid, W = S.walls;
