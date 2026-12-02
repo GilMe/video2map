@@ -59,6 +59,15 @@ splat.quaternion.setFromRotationMatrix(new THREE.Matrix4().set(
 splat.scale.setScalar(S.scale);
 splat.position.fromArray(S.translation);
 scene.add(splat);
+
+// Plain backing surfaces just outside the room, so gaps in the splat show wall colour instead of black.
+if (S.shell) {
+  const m = 0.35, w = S.walls, c = S.shell;
+  const mats = [c.x1, c.x0, c.ceiling, c.floor, c.z1, c.z0].map((hex) => new THREE.MeshBasicMaterial({ color: hex, side: THREE.BackSide }));
+  const box = new THREE.Mesh(new THREE.BoxGeometry(w.x1 - w.x0 + 2 * m, S.ceiling + 0.2, w.z1 - w.z0 + 2 * m), mats);
+  box.position.set((w.x0 + w.x1) / 2, (S.ceiling + 0.2) / 2 - 0.05, (w.z0 + w.z1) / 2);
+  scene.add(box);
+}
 splat.initialized.then(() => { $("status").textContent = "Gaussian splat trained from one phone video"; window.splatReady = true; })
   .catch((e) => { $("status").textContent = "Could not load the splat: " + e.message; });
 
