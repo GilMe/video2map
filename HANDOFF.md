@@ -40,3 +40,19 @@ Both are portrait 1080x1920 HEVC. Ask the owner to download them into a `video/`
 - The first video adds little parallax. If quality is poor, ask the owner for a third video walking close around each kart.
 - The published page is a claude.ai artifact fed from `index.html`, `layout.json` and `textures/`. A splat file may be too large for it (16 MB page limit, 15 MB per binary file); a local `python3 -m http.server` works regardless.
 - Work on branch `ccr-1524a3bd-44fsb1` unless the owner says otherwise.
+
+## Status when work paused (2 December)
+
+Everything below lives on the owner's Mac in `~/cogumelos/video2map` (not in this repo): videos in `video/`, scripts in `sfm/`, the Brush trainer in `tools/`, a Python environment in `.venv/`.
+
+- **Workshop** (`splat/`): trained to 20,000 steps from 392 frames of the third video, which changed zoom partway (solved with one camera per frame). Viewer scene in `splat/scene.json`.
+- **Second space** (`room2b/`): the current best. 1,442 of 1,548 sharp frames registered (`sfm/pick_frames.py`, `sfm/reconstruct_seq.py`), trained 30,000 steps with up to 3.5 million splats. Held-out renders in `room2b/splat/eval_30000` score a mean of 24.9 dB. The viewer default is `export_carved.ply`.
+- **Viewer**: `splat.html` in this repo, copied to each `splat/index.html`. Serve a splat folder with `python3 -m http.server <port>` and open it in Chrome. W A S D walks, arrow keys look, Q / E move down / up, 1 / 2 change splat softness, `?ply=` picks a file, `?lod=1` turns on level of detail.
+
+What was learned:
+
+- Seeding the room's planes into the starting point cloud made no measurable difference (tested with held-out frames).
+- Using three times as many frames was the big improvement.
+- 84% of the trained splats are under 25% opaque, which is why surfaces go see-through up close and veils appear from in-between angles.
+
+Next step that was interrupted: three 7,000-step test trainings on `room2b/ds` comparing the default settings, `--opac-loss-weight 0`, and that plus `--mean-noise-weight 0`, each with `--eval-split-every 16 --eval-save-to-disk`. Compare opacity histograms (`sfm/opaque_surfaces.py` prints one) and held-out scores (`sfm/score_all.py`), then retrain fully with the best. The office end of the second space is poorly covered and needs extra footage.
