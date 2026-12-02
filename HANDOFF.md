@@ -56,3 +56,26 @@ What was learned:
 - 84% of the trained splats are under 25% opaque, which is why surfaces go see-through up close and veils appear from in-between angles.
 
 Next step that was interrupted: three 7,000-step test trainings on `room2b/ds` comparing the default settings, `--opac-loss-weight 0`, and that plus `--mean-noise-weight 0`, each with `--eval-split-every 16 --eval-save-to-disk`. Compare opacity histograms (`sfm/opaque_surfaces.py` prints one) and held-out scores (`sfm/score_all.py`), then retrain fully with the best. The office end of the second space is poorly covered and needs extra footage.
+
+## Depth-seeded technique (2 December, later)
+
+Developed on the Mac for the second space (`room2b/`), because no NVIDIA GPU is available for the published depth-prior methods. Scripts are in `sfm/` on the Mac.
+
+1. `depth_run.py`: Depth Anything V2 (Base) on every frame, on the Apple GPU. About 0.25 s per frame.
+2. `depth_align.py`: per frame, fit `1/z = a*d + b` between the model's relative inverse depth and the SfM points seen in that frame. Typical error 3.2% of distance.
+3. `depth_fuse.py`: apply a smooth local correction, lift pixels to 3D, keep a pixel only if at least 3 of 8 neighbouring frames see a surface at the same depth (4% tolerance), thin to 2 cm cubes. Gives 1.57 million surface points against 272,000 from SfM.
+4. Train Brush from that cloud with `--max-splats 1000000 --opac-loss-weight 0`.
+
+Findings so far, all on the same 91 held-out frames:
+
+| Model | Held-out score | Median opacity | Fog splats | Streak splats |
+| --- | --- | --- | --- | --- |
+| 3.5 million cap, sparse start (`splat/`) | 24.89 dB | 9% | 1,246 | 12,613 |
+| 1 million cap, sparse start (`splat1m/`) | 24.40 dB | 27% | 999 | 5,398 |
+| 1 million cap, 1 million dense start (`splat_dense/`) | 23.08 dB | 33% | 45 | 3,126 |
+
+- A lower splat cap makes splats more opaque; `--opac-loss-weight 0` and `--mean-noise-weight 0` did not.
+- Starting full from the dense cloud removes almost all fog but leaves no budget for detail, so path views are softer.
+- In progress when the Mac slept: `splat_hybrid/`, starting from 350,000 dense points with a 1 million cap (`room2b/ds_hybrid`). Score it with `sfm/score_all.py` and `sfm/opacity_stats.py`.
+- Not yet done: carving with the dense depth maps; a penalty on large splats (`--scale-loss-weight`).
+- Plane-fitting to the trained splat and seeding planes from the room box were tried earlier and did not help.
