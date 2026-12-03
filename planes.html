@@ -1,0 +1,110 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video2Map Plane Model</title>
+<style>
+  :root { --bg: #0e1214; --panel: rgba(22, 30, 30, 0.86); --ink: #e8efec; --muted: #9aaaa5; --accent: #49c9ac; color-scheme: dark; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--ink); font: 14px "Inter", "Segoe UI", system-ui, sans-serif; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #view { position: absolute; inset: 0; cursor: grab; }
+  .panel { position: absolute; background: var(--panel); border-radius: 10px; pointer-events: none; }
+  #label { top: 12px; left: 16px; padding: 10px 14px; max-width: 64ch; }
+  #title { font-weight: 600; font-size: 1.2rem; }
+  #status { color: var(--muted); font-size: 0.8rem; margin-top: 2px; line-height: 1.4; }
+  #help { bottom: 12px; left: 50%; transform: translateX(-50%); padding: 7px 14px; font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
+</style>
+<div id="view"></div>
+<div class="panel" id="label"><div id="title">Plane model</div><div id="status">Loading…</div></div>
+<div class="panel" id="help">W A S D: move · Arrow keys: look · Q / E: down / up · L: leftover points · O: outlines · T: top view</div>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from "three";
+const $ = (id) => document.getElementById(id);
+const model = await (await fetch("planes.json")).json();
+const start = await fetch("../sfmview/meta.json").then((r) => r.ok ? r.json() : null).catch(() => null);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+$("view").appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0e1214);
+const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 200);
+camera.rotation.order = "YXZ";
+
+// Each accepted patch is one flat rectangle. Its texture is the photos' agreed appearance;
+// points where the photos disagreed (something on or in front of the surface) are transparent.
+const AX = { x: 0, y: 1, z: 2 }, UV = { 0: [2, 1], 1: [0, 2], 2: [0, 1] };
+const loader = new THREE.TextureLoader(), outlines = new THREE.Group();
+let loaded = 0;
+for (const p of model.planes) {
+  const a = AX[p.axis], [ua, va] = UV[a];
+  const corner = (u, v) => { const c = [0, 0, 0]; c[a] = p.position; c[ua] = u; c[va] = v; return c; };
+  const pos = new Float32Array([...corner(p.u0, p.v0), ...corner(p.u1, p.v0), ...corner(p.u1, p.v1), ...corner(p.u0, p.v1)]);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2));
+  g.setIndex([0, 1, 2, 0, 2, 3]);
+  const tex = loader.load(p.texture, () => { loaded++; status(); });
+  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  scene.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide })));
+  const og = new THREE.BufferGeometry();
+  og.setAttribute("position", new THREE.BufferAttribute(new Float32Array([...corner(p.u0, p.v0), ...corner(p.u1, p.v0), ...corner(p.u1, p.v1), ...corner(p.u0, p.v1)]), 3));
+  outlines.add(new THREE.LineLoop(og, new THREE.LineBasicMaterial({ color: p.position_confirmed ? 0x49c9ac : 0xd9a441 })));
+}
+outlines.visible = false; scene.add(outlines);
+
+let leftover = null;
+try {
+  const [pb, cb] = await Promise.all([fetch("leftover.bin").then((r) => r.arrayBuffer()), fetch("leftover_rgb.bin").then((r) => r.arrayBuffer())]);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pb), 3));
+  g.setAttribute("color", new THREE.BufferAttribute(new Uint8Array(cb), 3, true));
+  leftover = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.025, vertexColors: true }));
+  scene.add(leftover);
+} catch (e) { /* the plane model still works without the leftover cloud */ }
+
+function status() {
+  const conf = model.planes.filter((p) => p.position_confirmed).length;
+  $("status").innerHTML = `${model.planes.length} flat patches (${loaded} textures loaded), ${conf} with position confirmed by the photos` +
+    `<br>leftover points not explained by any plane: ${(model.leftover_points || 0).toLocaleString()}${leftover && !leftover.visible ? " (hidden)" : ""}`;
+}
+status();
+
+const pos = new THREE.Vector3(...(start ? start.start : [0, 1.6, 0]));
+let yaw = (start ? start.start_yaw : 0) * Math.PI / 180, pitch = 0, keys = {}, look = null;
+addEventListener("keydown", (e) => {
+  keys[e.code] = true;
+  if (e.code.startsWith("Arrow")) e.preventDefault();
+  if (e.code === "KeyL" && leftover) { leftover.visible = !leftover.visible; status(); }
+  if (e.code === "KeyO") outlines.visible = !outlines.visible;
+  if (e.code === "KeyT" && start) { pos.set(start.centre[0], start.top_height, start.centre[2]); pitch = -Math.PI / 2 + 0.001; yaw = 0; }
+});
+addEventListener("keyup", (e) => { keys[e.code] = false; });
+addEventListener("blur", () => { keys = {}; });
+const el = renderer.domElement;
+el.addEventListener("pointerdown", (e) => { el.setPointerCapture(e.pointerId); look = { x: e.clientX, y: e.clientY }; });
+el.addEventListener("pointermove", (e) => {
+  if (!look) return;
+  yaw -= (e.clientX - look.x) * 0.005; pitch = Math.max(-1.57, Math.min(1.57, pitch - (e.clientY - look.y) * 0.005));
+  look = { x: e.clientX, y: e.clientY };
+});
+el.addEventListener("pointerup", () => { look = null; });
+function resize() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener("resize", resize); resize();
+
+let prev = performance.now();
+renderer.setAnimationLoop((now) => {
+  const dt = Math.min(0.05, (now - prev) / 1000); prev = now;
+  yaw += ((keys.ArrowLeft ? 1 : 0) - (keys.ArrowRight ? 1 : 0)) * 1.5 * dt;
+  pitch = Math.max(-1.57, Math.min(1.57, pitch + ((keys.ArrowUp ? 1 : 0) - (keys.ArrowDown ? 1 : 0)) * 1.0 * dt));
+  const f = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0), speed = 2.2 * dt;
+  pos.x += (-Math.sin(yaw) * f + Math.cos(yaw) * s) * speed;
+  pos.z += (-Math.cos(yaw) * f - Math.sin(yaw) * s) * speed;
+  pos.y += ((keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0)) * speed;
+  camera.position.copy(pos); camera.rotation.set(pitch, yaw, 0);
+  renderer.render(scene, camera);
+  window.ready = true;
+});
+</script>
